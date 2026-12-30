@@ -12,6 +12,7 @@ permissions:
   contents: read
 
 jobs:
+
   validate:
     name: Validate RoomWise V1
     runs-on: ubuntu-latest
@@ -66,3 +67,73 @@ jobs:
           python3 -c "import json; json.load(open('site/health.json')); json.load(open('site/version.json'))"
 
           echo "RoomWise V1 HTTP smoke tests passed"
+
+  package:
+    name: Package RoomWise V1
+    runs-on: ubuntu-latest
+    needs: validate
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Stamp release version and commit SHA
+        env:
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          path = Path("site/version.json")
+
+          version = {
+              "version": "1.0.0",
+              "commit": os.environ["RELEASE_SHA"]
+          }
+
+          path.write_text(
+              json.dumps(version, separators=(",", ":")) + "\n",
+              encoding="utf-8"
+          )
+
+          print(path.read_text())
+          PY
+
+      - name: Create versioned ZIP package
+        env:
+          BUILD_ID: ${{ github.run_id }}
+        run: |
+          mkdir -p dist
+
+          cd site
+
+          zip -r "../dist/roomwise-v1-${BUILD_ID}.zip" \
+            index.html \
+            styles.css \
+            app.js \
+            logic.js \
+            health.json \
+            version.json
+
+      - name: Generate SHA-256 checksum
+        env:
+          BUILD_ID: ${{ github.run_id }}
+        run: |
+          cd dist
+
+          sha256sum "roomwise-v1-${BUILD_ID}.zip" \
+            > "roomwise-v1-${BUILD_ID}.zip.sha256"
+
+          sha256sum -c "roomwise-v1-${BUILD_ID}.zip.sha256"
+
+      - name: Upload GitHub Actions artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: roomwise-v1-${{ github.run_id }}
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 30
