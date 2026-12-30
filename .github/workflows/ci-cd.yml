@@ -210,7 +210,7 @@ jobs:
             --overwrite false
 
       # ======================================
-      # DEPLOY TO AZURE VM
+      # DEPLOY TO AZURE VM USING BASH
       # ======================================
 
       - name: Deploy release using Azure Run Command
@@ -220,19 +220,31 @@ jobs:
         run: |
           set -Eeuo pipefail
 
+          # Create a shell-compatible wrapper.
           {
+            printf "cat > /tmp/roomwise-deploy-payload.sh <<'ROOMWISE_SCRIPT'\n"
+
             printf 'export STORAGE_ACCOUNT=%q\n' "roomwise33artifacts"
             printf 'export BLOB_CONTAINER=%q\n' "roomwise-releases"
             printf 'export RELEASE_ZIP=%q\n' "roomwise-v1-${BUILD_ID}.zip"
             printf 'export RELEASE_SHA=%q\n' "$RELEASE_SHA"
             printf 'export VM_IDENTITY_CLIENT_ID=%q\n' "78383564-0d32-4186-aafb-bf3a7351a195"
 
+            # Include the complete deployment script.
             cat scripts/deploy.sh
 
+            # Print success marker only after successful deployment.
             printf '\necho ROOMWISE_DEPLOY_OK\n'
+
+            # Close the script payload.
+            printf 'ROOMWISE_SCRIPT\n'
+
+            # Explicitly execute using Bash.
+            printf '/bin/bash /tmp/roomwise-deploy-payload.sh\n'
 
           } > /tmp/roomwise-run-command.sh
 
+          # Execute on the Azure VM.
           az vm run-command invoke \
             --resource-group RG-Birlasoft33 \
             --name ROOMWISE33-VM \
@@ -240,6 +252,7 @@ jobs:
             --scripts @/tmp/roomwise-run-command.sh \
             --output json > /tmp/roomwise-deploy-result.json
 
+          # Inspect Azure Run Command output.
           python3 - <<'PY'
           import json
 
