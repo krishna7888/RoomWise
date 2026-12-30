@@ -1,0 +1,227 @@
+---
+- name: Configure RoomWise Azure VM
+  hosts: roomwise
+  become: true
+
+  tasks:
+
+    # =====================================
+    # 1. Install required packages
+    # =====================================
+
+    - name: Install required RoomWise packages
+      ansible.builtin.apt:
+        name:
+          - nginx
+          - unzip
+          - prometheus
+          - prometheus-blackbox-exporter
+          - prometheus-node-exporter
+          - ca-certificates
+          - wget
+          - gnupg
+        state: present
+        update_cache: true
+
+    # =====================================
+    # 2. Install Azure CLI
+    # =====================================
+
+    - name: Install Azure CLI
+      ansible.builtin.shell: |
+        set -o pipefail
+        curl -fsSL https://aka.ms/InstallAzureCLIDeb | bash
+      args:
+        executable: /bin/bash
+        creates: /usr/bin/az
+
+    # =====================================
+    # 3. Create RoomWise release directories
+    # =====================================
+
+    - name: Create RoomWise release directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - /var/www/roomwise
+        - /var/www/roomwise/releases
+
+    # =====================================
+    # 4. Configure Nginx
+    # =====================================
+
+    - name: Configure Nginx to serve RoomWise releases
+      ansible.builtin.copy:
+        dest: /etc/nginx/sites-available/default
+        content: |
+          server {
+              listen 127.0.0.1:80;
+              server_name _;
+
+              root /var/www/roomwise/current;
+              index index.html;
+
+              location / {
+                  try_files $uri $uri/ =404;
+              }
+          }
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart Nginx
+
+    - name: Enable and start Nginx
+      ansible.builtin.systemd:
+        name: nginx
+        enabled: true
+        state: started
+
+    # =====================================
+    # 5. Configure Prometheus
+    # =====================================
+
+    - name: Configure Prometheus to listen on loopback
+      ansible.builtin.lineinfile:
+        path: /etc/default/prometheus
+        regexp: '^ARGS='
+        line: 'ARGS="--web.listen-address=127.0.0.1:9090"'
+        create: false
+      notify: Restart Prometheus
+
+    - name: Enable and start Prometheus
+      ansible.builtin.systemd:
+        name: prometheus
+        enabled: true
+        state: started
+
+    # =====================================
+    # 6. Configure Blackbox Exporter
+    # =====================================
+
+    - name: Configure Blackbox Exporter to listen on loopback
+      ansible.builtin.lineinfile:
+        path: /etc/default/prometheus-blackbox-exporter
+        regexp: '^ARGS='
+        line: 'ARGS="--config.file /etc/prometheus/blackbox.yml --web.listen-address=127.0.0.1:9115"'
+        create: false
+      notify: Restart Blackbox Exporter
+
+    - name: Enable and start Blackbox Exporter
+      ansible.builtin.systemd:
+        name: prometheus-blackbox-exporter
+        enabled: true
+        state: started
+
+    # =====================================
+    # 7. Configure Node Exporter
+    # =====================================
+
+    - name: Configure Node Exporter to listen on loopback
+      ansible.builtin.lineinfile:
+        path: /etc/default/prometheus-node-exporter
+        regexp: '^ARGS='
+        line: 'ARGS="--web.listen-address=127.0.0.1:9100"'
+        create: false
+      notify: Restart Node Exporter
+
+    - name: Enable and start Node Exporter
+      ansible.builtin.systemd:
+        name: prometheus-node-exporter
+        enabled: true
+        state: started
+
+    # =====================================
+    # 8. Configure Grafana OSS repository
+    # =====================================
+
+    - name: Create Grafana keyring directory
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
+
+    - name: Download Grafana repository signing key
+      ansible.builtin.get_url:
+        url: https://apt.grafana.com/gpg-full.key
+        dest: /etc/apt/keyrings/grafana.asc
+        mode: "0644"
+
+    - name: Add Grafana OSS repository
+      ansible.builtin.apt_repository:
+        repo: "deb [signed-by=/etc/apt/keyrings/grafana.asc] https://apt.grafana.com stable main"
+        filename: grafana
+        state: present
+        update_cache: true
+
+    # =====================================
+    # 9. Install Grafana OSS
+    # =====================================
+
+    - name: Install Grafana OSS
+      ansible.builtin.apt:
+        name: grafana
+        state: present
+
+    # =====================================
+    # 10. Configure Grafana localhost access
+    # =====================================
+
+    - name: Create Grafana systemd override directory
+      ansible.builtin.file:
+        path: /etc/systemd/system/grafana-server.service.d
+        state: directory
+        mode: "0755"
+
+    - name: Configure Grafana to listen on loopback
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/grafana-server.service.d/override.conf
+        content: |
+          [Service]
+          Environment="GF_SERVER_HTTP_ADDR=127.0.0.1"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart Grafana
+
+    - name: Enable and start Grafana
+      ansible.builtin.systemd:
+        name: grafana-server
+        enabled: true
+        state: started
+        daemon_reload: true
+
+  # =====================================
+  # Service handlers
+  # =====================================
+
+  handlers:
+
+    - name: Restart Nginx
+      ansible.builtin.systemd:
+        name: nginx
+        state: restarted
+
+    - name: Restart Prometheus
+      ansible.builtin.systemd:
+        name: prometheus
+        state: restarted
+
+    - name: Restart Blackbox Exporter
+      ansible.builtin.systemd:
+        name: prometheus-blackbox-exporter
+        state: restarted
+
+    - name: Restart Node Exporter
+      ansible.builtin.systemd:
+        name: prometheus-node-exporter
+        state: restarted
+
+    - name: Restart Grafana
+      ansible.builtin.systemd:
+        name: grafana-server
+        daemon_reload: true
+        state: restarted
