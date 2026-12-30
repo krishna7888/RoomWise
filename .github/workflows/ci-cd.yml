@@ -1,0 +1,68 @@
+name: RoomWise V1 CI/CD
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate RoomWise V1
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run unit tests
+        run: node --test tests/logic.test.js
+
+      - name: Check JavaScript syntax
+        run: |
+          node --check site/app.js
+          node --check site/logic.js
+          node --check tests/logic.test.js
+
+      - name: Run HTTP smoke tests
+        run: |
+          python3 -m http.server 8000 \
+            --bind 127.0.0.1 \
+            --directory site &
+
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:8000/ -o /dev/null; then
+              break
+            fi
+            sleep 1
+          done
+
+          for file in \
+            index.html \
+            styles.css \
+            app.js \
+            logic.js \
+            health.json \
+            version.json
+          do
+            curl --fail --silent --show-error \
+              "http://127.0.0.1:8000/$file" \
+              -o /dev/null
+          done
+
+          python3 -c "import json; json.load(open('site/health.json')); json.load(open('site/version.json'))"
+
+          echo "RoomWise V1 HTTP smoke tests passed"
