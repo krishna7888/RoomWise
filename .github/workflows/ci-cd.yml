@@ -13,6 +13,10 @@ permissions:
 
 jobs:
 
+  # ==========================================
+  # STAGE 1: VALIDATE
+  # ==========================================
+
   validate:
     name: Validate RoomWise V1
     runs-on: ubuntu-latest
@@ -67,6 +71,10 @@ jobs:
           python3 -c "import json; json.load(open('site/health.json')); json.load(open('site/version.json'))"
 
           echo "RoomWise V1 HTTP smoke tests passed"
+
+  # ==========================================
+  # STAGE 2: PACKAGE
+  # ==========================================
 
   package:
     name: Package RoomWise V1
@@ -137,3 +145,135 @@ jobs:
             dist/*.sha256
           if-no-files-found: error
           retention-days: 30
+
+  # ==========================================
+  # STAGE 3: DEPLOY
+  # ==========================================
+
+  deploy:
+    name: Deploy RoomWise V1 to Azure
+    runs-on: ubuntu-latest
+    needs: package
+
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    permissions:
+      contents: read
+      id-token: write
+
+    concurrency:
+      group: roomwise-production
+      cancel-in-progress: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: roomwise-v1-${{ github.run_id }}
+          path: dist
+
+      - name: Verify release checksum
+        env:
+          BUILD_ID: ${{ github.run_id }}
+        run: |
+          cd dist
+
+          sha256sum -c "roomwise-v1-${BUILD_ID}.zip.sha256"
+
+      # ======================================
+      # AZURE OIDC AUTHENTICATION
+      # ======================================
+
+      - name: Azure Login using OIDC
+        uses: azure/login@v2
+        with:
+          client-id: 78383564-0d32-4186-aafb-bf3a7351a195
+          tenant-id: 09af093f-06a6-4805-be6d-453be6a1a85e
+          subscription-id: 44d80e79-9051-4a78-b819-ed7e1db15997
+
+      # ======================================
+      # UPLOAD RELEASE TO BLOB STORAGE
+      # ======================================
+
+      - name: Upload release to Azure Blob Storage
+        env:
+          BUILD_ID: ${{ github.run_id }}
+        run: |
+          az storage blob upload-batch \
+            --account-name roomwise33artifacts \
+            --destination roomwise-releases \
+            --source dist \
+            --auth-mode login \
+            --overwrite false
+
+      # ======================================
+      # DEPLOY TO AZURE VM
+      # ======================================
+
+      - name: Deploy release using Azure Run Command
+        env:
+          BUILD_ID: ${{ github.run_id }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          set -Eeuo pipefail
+
+          {
+            printf 'export STORAGE_ACCOUNT=%q\n' "roomwise33artifacts"
+            printf 'export BLOB_CONTAINER=%q\n' "roomwise-releases"
+            printf 'export RELEASE_ZIP=%q\n' "roomwise-v1-${BUILD_ID}.zip"
+            printf 'export RELEASE_SHA=%q\n' "$RELEASE_SHA"
+            printf 'export VM_IDENTITY_CLIENT_ID=%q\n' "78383564-0d32-4186-aafb-bf3a7351a195"
+
+            cat scripts/deploy.sh
+
+            printf '\necho ROOMWISE_DEPLOY_OK\n'
+
+          } > /tmp/roomwise-run-command.sh
+
+          az vm run-command invoke \
+            --resource-group RG-Birlasoft33 \
+            --name ROOMWISE33-VM \
+            --command-id RunShellScript \
+            --scripts @/tmp/roomwise-run-command.sh \
+            --output json > /tmp/roomwise-deploy-result.json
+
+          python3 - <<'PY'
+          import json
+
+          with open("/tmp/roomwise-deploy-result.json") as file:
+              result = json.load(file)
+
+          messages = [
+              item.get("message", "")
+              for item in result.get("value", [])
+          ]
+
+          for message in messages:
+              print(message)
+
+          if not any(
+              "ROOMWISE_DEPLOY_OK" in message
+              for message in messages
+          ):
+              raise SystemExit("Azure VM deployment failed")
+
+          print("Azure deployment verification passed")
+          PY
+
+      # ======================================
+      # DEPLOYMENT EVIDENCE
+      # ======================================
+
+      - name: Record deployment completion
+        run: |
+          echo "=================================="
+          echo "RoomWise V1 Deployment Completed"
+          echo "=================================="
+
+          echo "Build ID: ${{ github.run_id }}"
+          echo "Commit: ${{ github.sha }}"
+          echo "Status: Deployment command verified"
+          echo "Completed UTC: $(date -u +%FT%TZ)"
