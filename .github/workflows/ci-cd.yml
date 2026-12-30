@@ -1,0 +1,292 @@
+name: RoomWise V1 CI/CD
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+
+  # ==========================================
+  # STAGE 1: VALIDATE
+  # ==========================================
+
+  validate:
+    name: Validate RoomWise V1
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run unit tests
+        run: node --test tests/logic.test.js
+
+      - name: Check JavaScript syntax
+        run: |
+          node --check site/app.js
+          node --check site/logic.js
+          node --check tests/logic.test.js
+
+      - name: Run HTTP smoke tests
+        run: |
+          python3 -m http.server 8000 \
+            --bind 127.0.0.1 \
+            --directory site &
+
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:8000/ -o /dev/null; then
+              break
+            fi
+            sleep 1
+          done
+
+          for file in \
+            index.html \
+            styles.css \
+            app.js \
+            logic.js \
+            health.json \
+            version.json
+          do
+            curl --fail --silent --show-error \
+              "http://127.0.0.1:8000/$file" \
+              -o /dev/null
+          done
+
+          python3 -c "import json; json.load(open('site/health.json')); json.load(open('site/version.json'))"
+
+          echo "RoomWise V1 HTTP smoke tests passed"
+
+  # ==========================================
+  # STAGE 2: PACKAGE
+  # ==========================================
+
+  package:
+    name: Package RoomWise V1
+    runs-on: ubuntu-latest
+    needs: validate
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Stamp release version and commit SHA
+        env:
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          path = Path("site/version.json")
+
+          version = {
+              "version": "1.0.0",
+              "commit": os.environ["RELEASE_SHA"]
+          }
+
+          path.write_text(
+              json.dumps(version, separators=(",", ":")) + "\n",
+              encoding="utf-8"
+          )
+
+          print(path.read_text())
+          PY
+
+      - name: Create versioned ZIP package
+        env:
+          BUILD_ID: ${{ github.run_id }}
+        run: |
+          mkdir -p dist
+
+          cd site
+
+          zip -r "../dist/roomwise-v1-${BUILD_ID}.zip" \
+            index.html \
+            styles.css \
+            app.js \
+            logic.js \
+            health.json \
+            version.json
+
+      - name: Generate SHA-256 checksum
+        env:
+          BUILD_ID: ${{ github.run_id }}
+        run: |
+          cd dist
+
+          sha256sum "roomwise-v1-${BUILD_ID}.zip" \
+            > "roomwise-v1-${BUILD_ID}.zip.sha256"
+
+          sha256sum -c "roomwise-v1-${BUILD_ID}.zip.sha256"
+
+      - name: Upload GitHub Actions artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: roomwise-v1-${{ github.run_id }}
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  # ==========================================
+  # STAGE 3: DEPLOY
+  # ==========================================
+
+  deploy:
+    name: Deploy RoomWise V1 to Azure
+    runs-on: ubuntu-latest
+    needs: package
+
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    permissions:
+      contents: read
+      id-token: write
+
+    concurrency:
+      group: roomwise-production
+      cancel-in-progress: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: roomwise-v1-${{ github.run_id }}
+          path: dist
+
+      - name: Verify release checksum
+        env:
+          BUILD_ID: ${{ github.run_id }}
+        run: |
+          cd dist
+
+          sha256sum -c "roomwise-v1-${BUILD_ID}.zip.sha256"
+
+      # ======================================
+      # AZURE OIDC AUTHENTICATION
+      # ======================================
+
+      - name: Azure Login using OIDC
+        uses: azure/login@v2
+        with:
+          client-id: 78383564-0d32-4186-aafb-bf3a7351a195
+          tenant-id: 09af093f-06a6-4805-be6d-453be6a1a85e
+          subscription-id: 44d80e79-9051-4a78-b819-ed7e1db15997
+
+      # ======================================
+      # UPLOAD RELEASE TO BLOB STORAGE
+      # ======================================
+
+      - name: Upload release to Azure Blob Storage
+        env:
+          BUILD_ID: ${{ github.run_id }}
+        run: |
+          az storage blob upload-batch \
+            --account-name roomwise33artifacts \
+            --destination roomwise-releases \
+            --source dist \
+            --auth-mode login \
+            --overwrite false
+
+      # ======================================
+      # DEPLOY TO AZURE VM USING BASH
+      # ======================================
+
+      - name: Deploy release using Azure Run Command
+        env:
+          BUILD_ID: ${{ github.run_id }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          set -Eeuo pipefail
+
+          # Create a shell-compatible wrapper.
+          {
+            printf "cat > /tmp/roomwise-deploy-payload.sh <<'ROOMWISE_SCRIPT'\n"
+
+            printf 'export STORAGE_ACCOUNT=%q\n' "roomwise33artifacts"
+            printf 'export BLOB_CONTAINER=%q\n' "roomwise-releases"
+            printf 'export RELEASE_ZIP=%q\n' "roomwise-v1-${BUILD_ID}.zip"
+            printf 'export RELEASE_SHA=%q\n' "$RELEASE_SHA"
+            printf 'export VM_IDENTITY_CLIENT_ID=%q\n' "78383564-0d32-4186-aafb-bf3a7351a195"
+
+            # Include the complete deployment script.
+            cat scripts/deploy.sh
+
+            # Print success marker only after successful deployment.
+            printf '\necho ROOMWISE_DEPLOY_OK\n'
+
+            # Close the script payload.
+            printf 'ROOMWISE_SCRIPT\n'
+
+            # Explicitly execute using Bash.
+            printf '/bin/bash /tmp/roomwise-deploy-payload.sh\n'
+
+          } > /tmp/roomwise-run-command.sh
+
+          # Execute on the Azure VM.
+          az vm run-command invoke \
+            --resource-group RG-Birlasoft33 \
+            --name ROOMWISE33-VM \
+            --command-id RunShellScript \
+            --scripts @/tmp/roomwise-run-command.sh \
+            --output json > /tmp/roomwise-deploy-result.json
+
+          # Inspect Azure Run Command output.
+          python3 - <<'PY'
+          import json
+
+          with open("/tmp/roomwise-deploy-result.json") as file:
+              result = json.load(file)
+
+          messages = [
+              item.get("message", "")
+              for item in result.get("value", [])
+          ]
+
+          for message in messages:
+              print(message)
+
+          if not any(
+              "ROOMWISE_DEPLOY_OK" in message
+              for message in messages
+          ):
+              raise SystemExit("Azure VM deployment failed")
+
+          print("Azure deployment verification passed")
+          PY
+
+      # ======================================
+      # DEPLOYMENT EVIDENCE
+      # ======================================
+
+      - name: Record deployment completion
+        run: |
+          echo "=================================="
+          echo "RoomWise V1 Deployment Completed"
+          echo "=================================="
+
+          echo "Build ID: ${{ github.run_id }}"
+          echo "Commit: ${{ github.sha }}"
+          echo "Status: Deployment command verified"
+          echo "Completed UTC: $(date -u +%FT%TZ)"
