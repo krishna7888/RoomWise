@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# RoomWise V1 deployment script
+# RoomWise V1 and V2 deployment script
 # Intended to run on the Azure VM through Azure Run Command.
 
 : "${STORAGE_ACCOUNT:?STORAGE_ACCOUNT is required}"
@@ -10,21 +10,39 @@ set -Eeuo pipefail
 : "${RELEASE_SHA:?RELEASE_SHA is required}"
 : "${VM_IDENTITY_CLIENT_ID:?VM_IDENTITY_CLIENT_ID is required}"
 
-# Validate release ZIP name.
-if [[ ! "$RELEASE_ZIP" =~ ^roomwise-v1-[0-9]+\.zip$ ]]; then
+# ======================================
+# Validate release ZIP name
+# ======================================
+
+if [[ ! "$RELEASE_ZIP" =~ ^roomwise-v(1|2)-[0-9]+\.zip$ ]]; then
     echo "Invalid release ZIP name"
     exit 1
 fi
 
-# Validate commit SHA.
+# ======================================
+# Validate commit SHA
+# ======================================
+
 if [[ ! "$RELEASE_SHA" =~ ^[a-fA-F0-9]{40}$ ]]; then
     echo "Invalid commit SHA"
     exit 1
 fi
 
+# ======================================
+# Release configuration
+# ======================================
+
 BASE_DIR="/var/www/roomwise"
+
 RELEASE_ID="${RELEASE_ZIP%.zip}"
 RELEASE_DIR="$BASE_DIR/releases/$RELEASE_ID"
+
+# Determine expected version from release name.
+if [[ "$RELEASE_ID" == roomwise-v1-* ]]; then
+    EXPECTED_VERSION="1.0.0"
+else
+    EXPECTED_VERSION="2.0.0"
+fi
 
 CURRENT="$BASE_DIR/current"
 NEXT="$BASE_DIR/current.next"
@@ -38,13 +56,14 @@ cleanup() {
 trap cleanup EXIT
 
 echo "======================================"
-echo "Starting RoomWise V1 Deployment"
+echo "Starting RoomWise Deployment"
 echo "Release: $RELEASE_ID"
+echo "Version: $EXPECTED_VERSION"
 echo "======================================"
 
-# --------------------------------------
+# ======================================
 # Step 1: Authenticate with Azure
-# --------------------------------------
+# ======================================
 
 echo "Authenticating with Azure Managed Identity..."
 
@@ -56,9 +75,9 @@ az login \
 
 echo "Azure authentication successful"
 
-# --------------------------------------
+# ======================================
 # Step 2: Download release artifact
-# --------------------------------------
+# ======================================
 
 echo "Downloading release ZIP..."
 
@@ -84,9 +103,9 @@ az storage blob download \
 
 echo "Artifact download completed"
 
-# --------------------------------------
+# ======================================
 # Step 3: Verify SHA-256 checksum
-# --------------------------------------
+# ======================================
 
 cd "$WORK_DIR"
 
@@ -96,9 +115,9 @@ sha256sum --check "$RELEASE_ZIP.sha256"
 
 echo "Checksum verification successful"
 
-# --------------------------------------
+# ======================================
 # Step 4: Validate ZIP contents
-# --------------------------------------
+# ======================================
 
 echo "Validating ZIP contents..."
 
@@ -131,9 +150,9 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
 print("ZIP validation successful")
 PY
 
-# --------------------------------------
+# ======================================
 # Step 5: Prepare release directory
-# --------------------------------------
+# ======================================
 
 echo "Preparing release directory..."
 
@@ -150,46 +169,56 @@ unzip -q "$RELEASE_ZIP" -d "$RELEASE_DIR"
 
 echo "Release files extracted"
 
-# --------------------------------------
+# ======================================
 # Step 6: Verify release identity
-# --------------------------------------
+# ======================================
 
 echo "Verifying release version and commit..."
 
-python3 - "$RELEASE_DIR/version.json" "$RELEASE_SHA" <<'PY'
+python3 - \
+    "$RELEASE_DIR/version.json" \
+    "$RELEASE_SHA" \
+    "$EXPECTED_VERSION" <<'PY'
 import json
 import sys
 
 with open(sys.argv[1], encoding="utf-8") as file:
     release = json.load(file)
 
-if release.get("version") != "1.0.0":
+expected_sha = sys.argv[2]
+expected_version = sys.argv[3]
+
+if release.get("version") != expected_version:
     raise SystemExit("Unexpected release version")
 
-if release.get("commit") != sys.argv[2]:
+if release.get("commit") != expected_sha:
     raise SystemExit("Commit SHA mismatch")
 
 print("Release identity verified")
 PY
 
-# --------------------------------------
+# ======================================
 # Step 7: Remember previous release
-# --------------------------------------
+# ======================================
 
 PREVIOUS=""
 
 if [[ -L "$CURRENT" ]]; then
+
     PREVIOUS="$(readlink "$CURRENT")"
+
 elif [[ -e "$CURRENT" ]]; then
+
     echo "Current path exists but is not a symbolic link"
     exit 1
+
 fi
 
 echo "Previous release: ${PREVIOUS:-none}"
 
-# --------------------------------------
+# ======================================
 # Step 8: Activate new release
-# --------------------------------------
+# ======================================
 
 echo "Activating new release..."
 
@@ -199,9 +228,9 @@ mv -Tf "$NEXT" "$CURRENT"
 
 echo "Activated release: $RELEASE_ID"
 
-# --------------------------------------
+# ======================================
 # Step 9: Verify deployment
-# --------------------------------------
+# ======================================
 
 echo "Verifying RoomWise through Nginx..."
 
@@ -223,9 +252,14 @@ import sys
 
 data = json.load(sys.stdin)
 
-assert data["version"] == "1.0.0"
-assert data["commit"] == sys.argv[1]
-' "$RELEASE_SHA"
+expected_sha = sys.argv[1]
+expected_version = sys.argv[2]
+
+assert data["version"] == expected_version
+assert data["commit"] == expected_sha
+
+print("HTTP version verification successful")
+' "$RELEASE_SHA" "$EXPECTED_VERSION"
 }
 
 if ! verify_deployment; then
@@ -237,7 +271,9 @@ if ! verify_deployment; then
 
         echo "Restoring previous release..."
 
-        ln -sfn "$PREVIOUS" "$BASE_DIR/current.rollback"
+        ln -sfn \
+            "$PREVIOUS" \
+            "$BASE_DIR/current.rollback"
 
         mv -Tf \
             "$BASE_DIR/current.rollback" \
@@ -256,14 +292,15 @@ if ! verify_deployment; then
     exit 1
 fi
 
-# --------------------------------------
+# ======================================
 # Step 10: Deployment successful
-# --------------------------------------
+# ======================================
 
 echo "======================================"
-echo "RoomWise V1 Deployment Successful"
+echo "RoomWise Deployment Successful"
 echo "======================================"
 
 echo "Release: $RELEASE_ID"
+echo "Version: $EXPECTED_VERSION"
 echo "Commit: $RELEASE_SHA"
 echo "Completed UTC: $(date -u +%FT%TZ)"
