@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# RoomWise V1 rollback script
+# RoomWise V1 and V2 rollback script
 # Run on the Azure VM with root privileges.
 # Usage: bash rollback.sh <previous-release-id>
 
@@ -11,9 +11,9 @@ CURRENT="$BASE_DIR/current"
 
 RELEASE_ID="${1:-}"
 
-# --------------------------------------
+# ======================================
 # Step 1: Validate release ID
-# --------------------------------------
+# ======================================
 
 if [[ -z "$RELEASE_ID" ]]; then
     echo "ERROR: Previous release ID is required"
@@ -21,30 +21,38 @@ if [[ -z "$RELEASE_ID" ]]; then
     exit 1
 fi
 
-if [[ ! "$RELEASE_ID" =~ ^roomwise-v1-[0-9]+$ ]]; then
+if [[ ! "$RELEASE_ID" =~ ^roomwise-v(1|2)-[0-9]+$ ]]; then
     echo "ERROR: Invalid release ID"
     exit 1
+fi
+
+# Determine expected version from release ID.
+if [[ "$RELEASE_ID" == roomwise-v1-* ]]; then
+    EXPECTED_VERSION="1.0.0"
+else
+    EXPECTED_VERSION="2.0.0"
 fi
 
 TARGET="$RELEASES_DIR/$RELEASE_ID"
 
 echo "======================================"
-echo "Starting RoomWise V1 Rollback"
+echo "Starting RoomWise Rollback"
 echo "Target release: $RELEASE_ID"
+echo "Expected version: $EXPECTED_VERSION"
 echo "======================================"
 
-# --------------------------------------
+# ======================================
 # Step 2: Verify release directory
-# --------------------------------------
+# ======================================
 
 if [[ ! -d "$TARGET" || -L "$TARGET" ]]; then
     echo "ERROR: Valid release directory does not exist"
     exit 1
 fi
 
-# --------------------------------------
+# ======================================
 # Step 3: Verify required website files
-# --------------------------------------
+# ======================================
 
 for file in \
     index.html \
@@ -62,14 +70,14 @@ done
 
 echo "Required website files verified"
 
-# --------------------------------------
+# ======================================
 # Step 4: Validate release metadata
-# --------------------------------------
+# ======================================
 
 echo "Validating release metadata..."
 
 TARGET_COMMIT="$(
-python3 - "$TARGET/version.json" <<'PY'
+python3 - "$TARGET/version.json" "$EXPECTED_VERSION" <<'PY'
 import json
 import re
 import sys
@@ -77,8 +85,10 @@ import sys
 with open(sys.argv[1], encoding="utf-8") as file:
     data = json.load(file)
 
-if data.get("version") != "1.0.0":
-    raise SystemExit("Invalid V1 release version")
+expected_version = sys.argv[2]
+
+if data.get("version") != expected_version:
+    raise SystemExit("Invalid release version")
 
 commit = data.get("commit")
 
@@ -93,27 +103,31 @@ PY
 )"
 
 echo "Release metadata verified"
+echo "Target version: $EXPECTED_VERSION"
 echo "Target commit: $TARGET_COMMIT"
 
-# --------------------------------------
+# ======================================
 # Step 5: Preserve current release
-# --------------------------------------
+# ======================================
 
 CURRENT_TARGET=""
 
 if [[ -L "$CURRENT" ]]; then
+
     CURRENT_TARGET="$(readlink "$CURRENT")"
 
 elif [[ -e "$CURRENT" ]]; then
+
     echo "ERROR: Current path is not a symbolic link"
     exit 1
+
 fi
 
 echo "Current release: ${CURRENT_TARGET:-none}"
 
-# --------------------------------------
+# ======================================
 # Step 6: Switch to target release
-# --------------------------------------
+# ======================================
 
 echo "Activating rollback release..."
 
@@ -130,9 +144,9 @@ mv -Tf "$TEMP_LINK" "$CURRENT"
 
 echo "Rollback release activated"
 
-# --------------------------------------
+# ======================================
 # Step 7: Verify rollback through Nginx
-# --------------------------------------
+# ======================================
 
 verify_rollback() {
 
@@ -152,12 +166,17 @@ import sys
 
 data = json.load(sys.stdin)
 
-if data.get("version") != "1.0.0":
+expected_commit = sys.argv[1]
+expected_version = sys.argv[2]
+
+if data.get("version") != expected_version:
     raise SystemExit("Incorrect release version")
 
-if data.get("commit") != sys.argv[1]:
+if data.get("commit") != expected_commit:
     raise SystemExit("Rollback commit mismatch")
-' "$TARGET_COMMIT"
+
+print("HTTP rollback verification successful")
+' "$TARGET_COMMIT" "$EXPECTED_VERSION"
 }
 
 echo "Verifying rollback..."
@@ -197,14 +216,15 @@ if ! verify_rollback; then
     exit 1
 fi
 
-# --------------------------------------
+# ======================================
 # Step 8: Rollback successful
-# --------------------------------------
+# ======================================
 
 echo "======================================"
-echo "RoomWise V1 Rollback Successful"
+echo "RoomWise Rollback Successful"
 echo "======================================"
 
 echo "Restored release: $RELEASE_ID"
+echo "Version: $EXPECTED_VERSION"
 echo "Commit: $TARGET_COMMIT"
 echo "Completed UTC: $(date -u +%FT%TZ)"
