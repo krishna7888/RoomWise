@@ -313,20 +313,3 @@ test('V2 preserves existing V1 reservations', () => {
   assert.equal(next[1].attendees, 5);
 
 });
-
-// Temporary test for RoomWise V2 CI failure demonstration.
-// This deliberately expects an invalid Cedar booking to succeed.
-// Remove this incorrect expectation after capturing failure evidence.
-
-test('V2 CI failure demonstration - Cedar overcapacity', () => {
-
-  const records = R.reserve(
-    [],
-    { ...input, room: 'cedar', attendees: 7 },
-    'demo-failure',
-    min
-  );
-
-  assert.equal(records[0].attendees, 7);
-
-});

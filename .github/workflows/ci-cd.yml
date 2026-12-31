@@ -1,4 +1,4 @@
-name: RoomWise V1 CI/CD
+name: RoomWise V2 CI/CD
 
 on:
   push:
@@ -18,7 +18,7 @@ jobs:
   # ==========================================
 
   validate:
-    name: Validate RoomWise V1
+    name: Validate RoomWise V2
     runs-on: ubuntu-latest
 
     steps:
@@ -70,14 +70,14 @@ jobs:
 
           python3 -c "import json; json.load(open('site/health.json')); json.load(open('site/version.json'))"
 
-          echo "RoomWise V1 HTTP smoke tests passed"
+          echo "RoomWise V2 HTTP smoke tests passed"
 
   # ==========================================
   # STAGE 2: PACKAGE
   # ==========================================
 
   package:
-    name: Package RoomWise V1
+    name: Package RoomWise V2
     runs-on: ubuntu-latest
     needs: validate
 
@@ -97,7 +97,7 @@ jobs:
           path = Path("site/version.json")
 
           version = {
-              "version": "1.0.0",
+              "version": "2.0.0",
               "commit": os.environ["RELEASE_SHA"]
           }
 
@@ -117,7 +117,7 @@ jobs:
 
           cd site
 
-          zip -r "../dist/roomwise-v1-${BUILD_ID}.zip" \
+          zip -r "../dist/roomwise-v2-${BUILD_ID}.zip" \
             index.html \
             styles.css \
             app.js \
@@ -131,15 +131,15 @@ jobs:
         run: |
           cd dist
 
-          sha256sum "roomwise-v1-${BUILD_ID}.zip" \
-            > "roomwise-v1-${BUILD_ID}.zip.sha256"
+          sha256sum "roomwise-v2-${BUILD_ID}.zip" \
+            > "roomwise-v2-${BUILD_ID}.zip.sha256"
 
-          sha256sum -c "roomwise-v1-${BUILD_ID}.zip.sha256"
+          sha256sum -c "roomwise-v2-${BUILD_ID}.zip.sha256"
 
       - name: Upload GitHub Actions artifact
         uses: actions/upload-artifact@v4
         with:
-          name: roomwise-v1-${{ github.run_id }}
+          name: roomwise-v2-${{ github.run_id }}
           path: |
             dist/*.zip
             dist/*.sha256
@@ -151,7 +151,7 @@ jobs:
   # ==========================================
 
   deploy:
-    name: Deploy RoomWise V1 to Azure
+    name: Deploy RoomWise V2 to Azure
     runs-on: ubuntu-latest
     needs: package
 
@@ -172,7 +172,7 @@ jobs:
       - name: Download release artifact
         uses: actions/download-artifact@v4
         with:
-          name: roomwise-v1-${{ github.run_id }}
+          name: roomwise-v2-${{ github.run_id }}
           path: dist
 
       - name: Verify release checksum
@@ -181,7 +181,7 @@ jobs:
         run: |
           cd dist
 
-          sha256sum -c "roomwise-v1-${BUILD_ID}.zip.sha256"
+          sha256sum -c "roomwise-v2-${BUILD_ID}.zip.sha256"
 
       # ======================================
       # AZURE OIDC AUTHENTICATION
@@ -226,7 +226,7 @@ jobs:
 
             printf 'export STORAGE_ACCOUNT=%q\n' "roomwise33artifacts"
             printf 'export BLOB_CONTAINER=%q\n' "roomwise-releases"
-            printf 'export RELEASE_ZIP=%q\n' "roomwise-v1-${BUILD_ID}.zip"
+            printf 'export RELEASE_ZIP=%q\n' "roomwise-v2-${BUILD_ID}.zip"
             printf 'export RELEASE_SHA=%q\n' "$RELEASE_SHA"
             printf 'export VM_IDENTITY_CLIENT_ID=%q\n' "78383564-0d32-4186-aafb-bf3a7351a195"
 
@@ -283,7 +283,7 @@ jobs:
       - name: Record deployment completion
         run: |
           echo "=================================="
-          echo "RoomWise V1 Deployment Completed"
+          echo "RoomWise V2 Deployment Completed"
           echo "=================================="
 
           echo "Build ID: ${{ github.run_id }}"
