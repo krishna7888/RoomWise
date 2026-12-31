@@ -92,6 +92,33 @@
         create: false
       notify: Restart Prometheus
 
+    # =====================================
+    # 5.1 Configure RoomWise Blackbox monitoring
+    # =====================================
+
+    - name: Configure RoomWise Blackbox HTTP monitoring
+      ansible.builtin.blockinfile:
+        path: /etc/prometheus/prometheus.yml
+        insertafter: EOF
+        marker: "# {mark} ANSIBLE MANAGED ROOMWISE BLACKBOX"
+        block: |2
+            - job_name: 'roomwise-blackbox'
+              metrics_path: /probe
+              params:
+                module: [http_2xx]
+              static_configs:
+                - targets:
+                    - http://127.0.0.1/
+              relabel_configs:
+                - source_labels: [__address__]
+                  target_label: __param_target
+                - source_labels: [__param_target]
+                  target_label: instance
+                - target_label: __address__
+                  replacement: 127.0.0.1:9115
+        validate: '/usr/bin/promtool check config %s'
+      notify: Restart Prometheus
+
     - name: Enable and start Prometheus
       ansible.builtin.systemd:
         name: prometheus
